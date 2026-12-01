@@ -69,6 +69,8 @@ function distanceBetween(a: Vec3, b: Vec3): number {
  */
 function referenceRetract(token: GcodeToken, ctx: HandlerContext): void {
   const { state } = ctx;
+  // Takimin Z'si bilinmiyorsa geri cekilme de cizilemez.
+  if (state.unknownAxes.z) return;
   const targetZ = Math.max(state.position.z, state.maxZ);
   if (targetZ - state.position.z <= 1e-9) return;
 
@@ -92,6 +94,29 @@ function referenceRetract(token: GcodeToken, ctx: HandlerContext): void {
   });
 }
 
+/**
+ * Konumu bilinmeyen eksenler icin hareketin baslangicini ayarlar.
+ *
+ * Bilinmeyen bir eksen bu satirda MUTLAK olarak veriliyorsa takim o eksende
+ * dogrudan hedefe konur (hareket cizilmez) ve eksen artik bilinir; yer
+ * tutucu ile gercek konum arasindaki fark kaydedilir. Artimli (G91) degerler
+ * mutlak konumu soylemez ama hareketin SEKLINI soyler: onlar yer tutucu
+ * konumdan normal sekilde cizilir.
+ */
+function settleUnknownAxes(token: GcodeToken, state: MachineState, from: Vec3, to: Vec3): void {
+  const unknown = state.unknownAxes;
+  if (!unknown.x && !unknown.y && !unknown.z) return;
+  if (state.positioning !== 'absolute') return;
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (!unknown[axis]) continue;
+    const letter = axis.toUpperCase() as 'X' | 'Y' | 'Z';
+    if (numericParam(token, letter) === undefined) continue;
+    state.firstKnown[axis] = { offset: to[axis] - from[axis], movesBefore: state.emittedCount };
+    from[axis] = to[axis];
+    unknown[axis] = false;
+  }
+}
+
 /** G0/G1 — dogrusal hareket. `rapid` yalnizca G0 icin true'dur. */
 function linearMove(rapid: boolean): CommandHandler {
   return (token, ctx) => {
@@ -113,6 +138,7 @@ function linearMove(rapid: boolean): CommandHandler {
     y: resolveAxis(token.params.Y, state.position.y, state.positioning, state.unit),
     z: resolveAxis(token.params.Z, state.position.z, state.positioning, state.unit),
   };
+  settleUnknownAxes(token, state, from, to);
 
   const feed = numericParam(token, 'F');
   if (feed !== undefined) {
@@ -158,6 +184,22 @@ function handleArcMove(clockwise: boolean): CommandHandler {
     const feed = numericParam(token, 'F');
     if (feed !== undefined) {
       state.feedrate = toMillimeters(feed, state.unit);
+    }
+
+    // Baslangic noktasi bilinmeyen bir yayin merkezi de bilinemez: takim
+    // yalnizca hedefe konumlanir, yay cizilmez.
+    const { unknownAxes } = state;
+    if (unknownAxes.x || unknownAxes.y || unknownAxes.z) {
+      const startKnown = { ...unknownAxes };
+      settleUnknownAxes(token, state, from, to);
+      const planeUnknown =
+        (state.plane !== 'YZ' && startKnown.x) ||
+        (state.plane !== 'XZ' && startKnown.y) ||
+        (state.plane !== 'XY' && startKnown.z);
+      if (planeUnknown) {
+        state.position = to;
+        return;
+      }
     }
 
     const hasOffset =
@@ -279,6 +321,16 @@ function handleHome(token: GcodeToken, ctx: HandlerContext): void {
     y: !hasAxisParam || token.params.Y !== undefined ? 0 : state.position.y,
     z: !hasAxisParam || token.params.Z !== undefined ? 0 : state.position.z,
   };
+
+  // Home edilen eksen artik bilinir; konumu bilinmeyen eksenden sahte bir
+  // home hareketi cizilmez.
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const homed = !hasAxisParam || token.params[axis.toUpperCase() as 'X' | 'Y' | 'Z'] !== undefined;
+    if (!homed || !state.unknownAxes[axis]) continue;
+    state.firstKnown[axis] = { offset: to[axis] - from[axis], movesBefore: state.emittedCount };
+    from[axis] = to[axis];
+    state.unknownAxes[axis] = false;
+  }
 
   const distance = distanceBetween(from, to);
   state.position = to;
@@ -490,13 +542,27 @@ function handleSetPosition(token: GcodeToken, ctx: HandlerContext): void {
   if (noParams) {
     state.position = { x: 0, y: 0, z: 0 };
     state.e = 0;
+    markKnown(state, ['x', 'y', 'z']);
     return;
   }
 
   if (X !== undefined) state.position.x = toMillimeters(X, state.unit);
   if (Y !== undefined) state.position.y = toMillimeters(Y, state.unit);
   if (Z !== undefined) state.position.z = toMillimeters(Z, state.unit);
+  markKnown(state, [
+    ...(X !== undefined ? (['x'] as const) : []),
+    ...(Y !== undefined ? (['y'] as const) : []),
+    ...(Z !== undefined ? (['z'] as const) : []),
+  ]);
   if (E !== undefined) state.e = toMillimeters(E, state.unit);
+}
+
+/**
+ * Ekseni konumu tanimlanmis sayar (G92 / G28): o andan itibaren hareketler
+ * gercek konumdan baslar. Doldurma (backfill) gerekmez; deger tanimdir.
+ */
+function markKnown(state: MachineState, axes: ReadonlyArray<'x' | 'y' | 'z'>): void {
+  for (const axis of axes) state.unknownAxes[axis] = false;
 }
 
 /** G4 — bekleme. P milisaniye, S saniye cinsindendir. */

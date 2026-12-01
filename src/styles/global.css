@@ -768,6 +768,37 @@ body {
   justify-content: space-between;
 }
 
+/* Sifir noktasi secimi: blogun ust gorunusu, 3x3 nokta. */
+.origin-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 18px);
+  grid-template-rows: repeat(3, 18px);
+  gap: 3px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.origin-grid__cell {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--text-dim);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.origin-grid__cell:hover {
+  border-color: var(--text);
+}
+
+.origin-grid__cell.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 .job-form__label {
   font-size: 10px;
   color: var(--text-dim);
