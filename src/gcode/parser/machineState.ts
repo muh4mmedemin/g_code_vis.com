@@ -136,6 +136,18 @@ export function applyTransform(t: CoordTransform, p: Vec3): Vec3 {
   return { x: x + t.offset.x, y: y + t.offset.y, z: z + t.offset.z };
 }
 
+/** Bir eksenin ilk kez bilindigi an (bkz. MachineState.unknownAxes). */
+export interface AxisFirstKnown {
+  /**
+   * Yer tutucu konum ile gercek konum arasindaki fark. Onceki hareketler bu
+   * kadar kaydirilir: boylece G91 ile yapilmis hareketlerin SEKLI korunur,
+   * yalnizca dogru yere tasinir.
+   */
+  offset: number;
+  /** Bundan onceki hareketler bu eksende kaydirilir. */
+  movesBefore: number;
+}
+
 /**
  * Parser'in modal (kalici) durumu. Her satir bu durumu okur ve/veya gunceller.
  * Yeni modal komut destegi eklemek = buraya alan eklemek + commands.ts altina
@@ -192,6 +204,22 @@ export interface MachineState {
    * sicrar. (G92 farklidir: orada koordinat sistemi degil, sayac degismez.)
    */
   transformVersion: number;
+  /**
+   * Konumu HENUZ BILINMEYEN eksenler.
+   *
+   * NEDEN: Bir CNC programi (ya da programdan kopyalanmis bir parca) takimin
+   * nerede durdugunu soylemez; ilk hareketin hedefi bilinir, baslangici
+   * bilinmez. Baslangici (0,0,0) saymak, ilk satirda orijinden hedefe
+   * yuzlerce milimetrelik SAHTE bir kesim cizer ve blogu boydan boya oyar.
+   * Bilinmeyen bir eksen ilk kez mutlak olarak verildiginde takim o noktaya
+   * "isinlanir" (hareket cizilmez); o ana kadar uretilen hareketler parse
+   * sonunda gercek konuma kaydirilir (bkz. index.ts / backfillUnknownAxes).
+   */
+  unknownAxes: { x: boolean; y: boolean; z: boolean };
+  /** Eksen ilk bilindiginde: deger ve o ana kadar uretilmis hareket sayisi. */
+  firstKnown: { x?: AxisFirstKnown; y?: AxisFirstKnown; z?: AxisFirstKnown };
+  /** Su ana kadar uretilen hareket sayisi (firstKnown icin). */
+  emittedCount: number;
   /** Son uretilen hareketin gercek bitis noktasi (donusum uygulanmis). */
   lastRealPosition: Vec3 | null;
   /** lastRealPosition uretilirken gecerli olan donusum surumu. */
@@ -265,6 +293,9 @@ export function createInitialState(): MachineState {
     transform: createIdentityTransform(),
     transformVersion: 0,
     lastRealPosition: null,
+    unknownAxes: { x: false, y: false, z: false },
+    firstKnown: {},
+    emittedCount: 0,
     lastRealVersion: 0,
     cutterComp: null,
     cutterCompD: null,

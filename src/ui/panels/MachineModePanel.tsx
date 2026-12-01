@@ -7,6 +7,12 @@ import {
   getToolTypeInfo,
 } from '@/core/constants';
 import type { StockMaterialId, ToolType } from '@/core/types';
+import {
+  originFromStock,
+  stockOriginFor,
+  type OriginXY,
+  type OriginZ,
+} from '@/cnc/stockOrigin';
 
 /**
  * CNC modunda ham malzeme (stok) blogu paneli.
@@ -18,12 +24,18 @@ import type { StockMaterialId, ToolType } from '@/core/types';
  * talas kaldirir (cep acar, delik deler).
  */
 
-const ORIGIN_MODES = [
-  { id: 'center', label: 'Merkez' },
-  { id: 'corner', label: 'Sol-on kose' },
-] as const;
-
-type OriginMode = (typeof ORIGIN_MODES)[number]['id'];
+/** 3x3 secim izgarasi, ust gorunusteki yerlesimiyle (ust satir = arka). */
+const ORIGIN_GRID: ReadonlyArray<{ x: -1 | 0 | 1; y: -1 | 0 | 1; label: string }> = [
+  { x: -1, y: 1, label: 'Sol ust' },
+  { x: 0, y: 1, label: 'Ust orta' },
+  { x: 1, y: 1, label: 'Sag ust' },
+  { x: -1, y: 0, label: 'Sol orta' },
+  { x: 0, y: 0, label: 'Merkez' },
+  { x: 1, y: 0, label: 'Sag orta' },
+  { x: -1, y: -1, label: 'Sol alt' },
+  { x: 0, y: -1, label: 'Alt orta' },
+  { x: 1, y: -1, label: 'Sag alt' },
+];
 
 interface BlockForm {
   x: number;
@@ -69,7 +81,8 @@ export function MachineModePanel() {
   const voxelResolution = useStore((s) => s.voxelResolution);
 
   const [form, setForm] = useState<BlockForm>(DEFAULT_FORM);
-  const [originMode, setOriginMode] = useState<OriginMode>('center');
+  const [originXY, setOriginXY] = useState<OriginXY>({ x: 0, y: 0 });
+  const [originZ, setOriginZ] = useState<OriginZ>('top');
   const [material, setMaterial] = useState<StockMaterialId>(DEFAULT_STOCK_MATERIAL);
   const [toolType, setToolType] = useState<ToolType>('flat');
   const [angle, setAngle] = useState(118);
@@ -88,7 +101,9 @@ export function MachineModePanel() {
       toolDiameter,
       resolution: voxelResolution,
     });
-    setOriginMode(stock.origin.x === 0 && stock.origin.y === 0 ? 'center' : 'corner');
+    const detected = originFromStock(stock);
+    setOriginXY(detected.xy);
+    setOriginZ(detected.z);
     setMaterial(stock.material);
     setToolType(tool.type);
     if (tool.angle !== undefined) setAngle(tool.angle);
@@ -127,12 +142,8 @@ export function MachineModePanel() {
     const toolDiameter = clampField('toolDiameter', form.toolDiameter);
     setForm({ ...size, toolDiameter, resolution });
 
-    // Sifir noktasi: "merkez"de blok origin'de ortalanir; "sol-on kose"de
-    // G-code'un X0 Y0'i blogun sol-on kosesine denk gelir.
-    const origin =
-      originMode === 'center'
-        ? { x: 0, y: 0, z: 0 }
-        : { x: size.x / 2, y: size.y / 2, z: 0 };
+    // Sifir noktasi: secilen kose/kenar ortasi G-code'un X0 Y0'ina denk gelir.
+    const origin = stockOriginFor(originXY, originZ, size);
 
     setTool({
       type: toolType,
@@ -269,20 +280,43 @@ export function MachineModePanel() {
       </div>
 
       <div className="job-form__row job-form__row--origin">
-        <span className="job-form__label">Sifir noktasi</span>
+        <span className="job-form__label">Sifir noktasi (X0 Y0)</span>
+        <div className="origin-grid" role="group" aria-label="Sifir noktasi">
+          {ORIGIN_GRID.map((cell) => {
+            const active = originXY.x === cell.x && originXY.y === cell.y;
+            return (
+              <button
+                key={cell.label}
+                type="button"
+                title={cell.label}
+                aria-label={cell.label}
+                aria-pressed={active}
+                className={active ? 'origin-grid__cell is-active' : 'origin-grid__cell'}
+                onClick={() => setOriginXY({ x: cell.x, y: cell.y })}
+              />
+            );
+          })}
+        </div>
+      </div>
+      <div className="job-form__row job-form__row--origin">
+        <span className="job-form__label">
+          {ORIGIN_GRID.find((c) => c.x === originXY.x && c.y === originXY.y)?.label} — Z0
+        </span>
         <div className="segmented">
-          {ORIGIN_MODES.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className={
-                originMode === option.id ? 'segmented__btn is-active' : 'segmented__btn'
-              }
-              onClick={() => setOriginMode(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            className={originZ === 'top' ? 'segmented__btn is-active' : 'segmented__btn'}
+            onClick={() => setOriginZ('top')}
+          >
+            Ust yuzey
+          </button>
+          <button
+            type="button"
+            className={originZ === 'bottom' ? 'segmented__btn is-active' : 'segmented__btn'}
+            onClick={() => setOriginZ('bottom')}
+          >
+            Alt yuzey
+          </button>
         </div>
       </div>
 
@@ -291,8 +325,9 @@ export function MachineModePanel() {
       </button>
 
       <p className="job-form__hint">
-        Blok tam dolu baslar; ust yuzeyi Z=0'dir. Editordeki G-code oynatildikca
-        kesme hareketleri (G1/G2/G3) bloktan talas kaldirir.
+        Blok tam dolu baslar; {originZ === 'top' ? "ust yuzeyi Z=0'dir" : "alt yuzeyi Z=0'dir"}.
+        Editordeki G-code oynatildikca kesme hareketleri (G1/G2/G3) bloktan
+        talas kaldirir.
       </p>
     </div>
   );

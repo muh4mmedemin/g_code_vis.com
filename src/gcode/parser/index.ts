@@ -42,6 +42,14 @@ export interface ParseOptions {
    * yerine bir uyari uretilir.
    */
   toolRadius?: number;
+  /**
+   * Takimin baslangic konumu:
+   *  - 'unknown' (CNC varsayilani): dosya soylemez; ilk mutlak koordinata
+   *    kadar sahte hareket cizilmez (bkz. MachineState.unknownAxes).
+   *  - 'origin': takim (0,0,0)'dadir — home'lanmis 3B yazici kabulu.
+   * Verilmezse: E ekseni iceren dosyada 'origin', digerlerinde 'unknown'.
+   */
+  startPosition?: 'unknown' | 'origin';
 }
 
 /** Cok buyuk dosyalarda tani listesinin bellegi doldurmasini engeller. */
@@ -135,6 +143,15 @@ export function parseGcode(source: string, options: ParseOptions = {}): ParseRes
 
   const dialect = resolveDialect(lines, options.forceDialect);
 
+  // CNC programinda takimin baslangic konumu dosyada yazmaz. 3B yazici
+  // dosyalarinda (E ekseni olan) eski kabul korunur: yazici programi
+  // home'lanmis bir makineden, (0,0,0)'dan baslar.
+  const startPosition =
+    options.startPosition ?? (hasExtrusionWords(lines) ? 'origin' : 'unknown');
+  if (startPosition === 'unknown') {
+    state.unknownAxes = { x: true, y: true, z: true };
+  }
+
   /** G41/G42 altinda uretilen hareket araliklari (bkz. cutterComp.ts). */
   const compRuns: CompRun[] = [];
 
@@ -188,6 +205,7 @@ export function parseGcode(source: string, options: ParseOptions = {}): ParseRes
       state.spindleOffCutLine = move.lineIndex;
     }
     moves.push(move);
+    state.emittedCount = moves.length;
 
     // Kesici telafisi parse SONUNDA, tam yol bilindiginde uygulanir (kose
     // birlesimleri icin bir sonraki hareketin yonu gerekir). Burada yalnizca
@@ -434,6 +452,8 @@ export function parseGcode(source: string, options: ParseOptions = {}): ParseRes
     });
   }
 
+  backfillUnknownAxes(moves, state);
+
   // Kesici telafisi (G41/G42): programlanan hat parcanin kenaridir, takim
   // merkezi degil. Kaydirma butun yol bilindikten sonra uygulanir.
   // Dis kose yaylari yeni hareketler ekleyebildigi icin yeni bir dizi doner.
@@ -485,6 +505,50 @@ function findCodeAfterProgramEnd(
     return i;
   }
   return null;
+}
+
+/**
+ * Dosyada sayili bir E (extruder) sozcugu var mi? Yorumlar haric tutulur;
+ * "ERKEK" gibi etiketlerde E'den sonra rakam gelmedigi icin eslesmez.
+ */
+function hasExtrusionWords(lines: string[]): boolean {
+  for (const raw of lines) {
+    const code = raw.replace(/\([^)]*\)/g, ' ').split(';')[0] ?? '';
+    if (/(?:^|[^A-Z])E\s*[-+]?(?:\d|\.\d)/i.test(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * Konumu baslangicta bilinmeyen eksenlerde, o ana kadarki hareketleri gercek
+ * konuma kaydirir.
+ *
+ * Ornek: program parcasi "G1 X10 Y5" ile basliyor, Z ilk kez 20 satir sonra
+ * "G1 Z-1." ile veriliyor. Aradaki kontur takimin o sirada bulundugu
+ * derinlikte islenmistir; yer tutucu Z (0) ile cizmek onu yanlis seviyeye
+ * koyar. En makul tahmin, takimin bir sonraki bilinen degerde durdugudur.
+ * Kaydirma (sabit deger yerine) kullanilir ki G91 ile yapilmis hareketlerin
+ * sekli bozulmasin.
+ */
+function backfillUnknownAxes(moves: Move[], state: MachineState): void {
+  // Donusum (G52/G68...) aktif olduysa hareketler gercek koordinattadir;
+  // program degeriyle doldurmak yanlis olur.
+  if (state.transformVersion > 0) return;
+  for (const axis of ['x', 'y', 'z'] as const) {
+    const known = state.firstKnown[axis];
+    if (!known || known.movesBefore === 0) continue;
+    for (let i = 0; i < known.movesBefore && i < moves.length; i++) {
+      const move = moves[i];
+      if (!move) continue;
+      move.from[axis] += known.offset;
+      move.to[axis] += known.offset;
+      move.distance = Math.hypot(
+        move.to.x - move.from.x,
+        move.to.y - move.from.y,
+        move.to.z - move.from.z,
+      );
+    }
+  }
 }
 
 function resolveDialect(lines: string[], forced?: string): Dialect | null {

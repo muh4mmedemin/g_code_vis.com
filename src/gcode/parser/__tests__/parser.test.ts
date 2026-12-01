@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { parseGcode } from '../index';
+import { parseGcode as parseGcodeRaw, type ParseOptions } from '../index';
 import { MM_PER_INCH } from '@/core/constants';
 
 const g = (...lines: string[]) => lines.join('\n');
+
+/**
+ * Bu dosyadaki testler tek tek komutlarin davranisini olcer ve kisa
+ * programlarin takim (0,0,0)'dayken basladigini KABUL EDER (ilk hareket
+ * orijinden cizilir). CNC'de varsayilan "baslangic bilinmiyor"dur; o
+ * davranis ayrica "baslangic konumu bilinmeyen programlar" bolumunde
+ * test edilir.
+ */
+const parseGcode = (source: string, options: ParseOptions = {}) =>
+  parseGcodeRaw(source, { startPosition: 'origin', ...options });
 
 describe('parseGcode — temel hareket', () => {
   it('G1 hareketlerini extrude/travel olarak siniflandirir', () => {
@@ -808,5 +818,59 @@ describe('parseGcode — atolye programlarinda sik gecen komutlar', () => {
       g('G90', 'G21', 'M3 S1000', 'G0 X49.5 Y-32.997', 'G1 Z0 F300', 'G1 X70.997', 'M30'),
     );
     expect(r.diagnostics.some((d) => d.code === 'RAPID_INSIDE_STOCK')).toBe(false);
+  });
+});
+
+describe('parseGcode — baslangic konumu bilinmeyen programlar (CNC varsayilani)', () => {
+  /** Programin ortasindan alinmis parca: takim nerede bilinmiyor. */
+  const fragment = g(
+    'N8373 G1 X212.294 Y-7.616',
+    'N8375 G1 X212.068 Y-6.581',
+    'N8377 G1 X211.64 Y-5.61',
+    'N8391 G1 X200.531 Y-2.326',
+    'N8393 G1 Z-1.',
+    'N8395 G0 Z10.5',
+    'N8397 G0 X200.531 Y-22.674 S6000 M3',
+    'N8399 G0 Z.5',
+    'N8401 G1 Z-4. F2000.',
+    'N8403 G1 X202.352 Y-23.331',
+    'N8429 G1 X218.',
+    'N8439 G1 Y-23.5',
+  );
+
+  it('ilk satirda orijinden sahte kesim cizmez', () => {
+    const r = parseGcodeRaw(fragment);
+    expect(r.moves.some((m) => m.from.x === 0 && m.from.y === 0)).toBe(false);
+    // Parca X200-220 araliginda; orijin sinirlara girmemeli.
+    expect(r.stats.bounds.min.x).toBeGreaterThan(199);
+  });
+
+  it('Z ilk kez verilene kadarki konturu o derinlige yerlestirir', () => {
+    const r = parseGcodeRaw(fragment);
+    const firstContour = r.moves.filter((m) => m.lineIndex <= 3);
+    expect(firstContour.length).toBeGreaterThan(0);
+    expect(firstContour.every((m) => m.to.z === -1 && m.from.z === -1)).toBe(true);
+  });
+
+  it('sonraki kesimler programdaki derinlikte kalir', () => {
+    const r = parseGcodeRaw(fragment);
+    const deep = r.moves.filter((m) => m.lineIndex >= 9);
+    expect(deep.every((m) => m.to.z === -4)).toBe(true);
+    expect(deep[deep.length - 1]?.to).toEqual({ x: 218, y: -23.5, z: -4 });
+  });
+
+  it('G91 ile yapilan hareketlerin seklini korur', () => {
+    const r = parseGcodeRaw(g('G21', 'G91', 'G1 X10 F300', 'G1 Y5', 'G90', 'G1 Z-2'));
+    const xy = r.moves.filter((m) => m.lineIndex <= 3);
+    expect(xy).toHaveLength(2);
+    expect(xy[0]!.to.x - xy[0]!.from.x).toBeCloseTo(10);
+    expect(xy[1]!.to.y - xy[1]!.from.y).toBeCloseTo(5);
+    // Z sonradan -2 olarak ogrenildi: onceki hareketler o seviyeye tasinir.
+    expect(xy.every((m) => m.to.z === -2)).toBe(true);
+  });
+
+  it('3B yazici dosyasinda (E ekseni) orijin kabulunu korur', () => {
+    const r = parseGcodeRaw(g('G90', 'G1 X10 Y0 F1200', 'G1 X20 E1.0'));
+    expect(r.moves[0]?.from).toEqual({ x: 0, y: 0, z: 0 });
   });
 });
